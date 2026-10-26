@@ -22,7 +22,9 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 # Fix postgres:// -> postgresql:// and add reconnect/SSL options
 _db_url = os.environ.get('DATABASE_URL', 'sqlite:///guardtire.db')
 if _db_url.startswith('postgres://'):
-    _db_url = _db_url.replace('postgres://', 'postgresql://', 1)
+    _db_url = 'postgresql://' + _db_url[len('postgres://'):]
+if _db_url.startswith('postgresql://'):
+    _db_url = 'postgresql+psycopg2://' + _db_url[len('postgresql://'):]
 app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
