@@ -1,5 +1,7 @@
 from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, session
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import text
+from sqlalchemy.pool import NullPool
 from werkzeug.security import generate_password_hash, check_password_hash
 from reportlab.lib.pagesizes import letter, A4
 from reportlab.lib import colors
@@ -7,32 +9,39 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 from reportlab.lib.units import cm, mm
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_JUSTIFY
-import os, datetime, io, smtplib, json, ssl, traceback
-from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
-from email.mime.text import MIMEText
-from email import encoders
+import os, datetime, io, json, traceback
 from functools import wraps
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'guardtire-secret-2025')
-app.config['SESSION_COOKIE_DOMAIN'] = 'dashboard.guardtire.com'
-app.config['SESSION_COOKIE_SECURE'] = True
+# ─── CONFIG ────────────────────────────────────────────────────────────────────
+_db_url = os.environ.get('DATABASE_URL', '').strip()
+_secret = os.environ.get('SECRET_KEY', '').strip()
+if os.environ.get('VERCEL') and not _db_url:
+    raise RuntimeError('Falta la variable DATABASE_URL (cadena "Transaction pooler" de Supabase).')
+if _db_url and not _secret:
+    raise RuntimeError('Falta la variable SECRET_KEY.')
+app.secret_key = _secret or 'solo-desarrollo-local'
+
+# Nombre propio: evita choques con cookies viejas emitidas por la versión de Railway.
+app.config['SESSION_COOKIE_NAME'] = 'guardtire_session'
+# Sin dominio fijo, la sesión funciona en dashboard.guardtire.com y en *.vercel.app
+app.config['SESSION_COOKIE_DOMAIN'] = os.environ.get('SESSION_COOKIE_DOMAIN') or None
+app.config['SESSION_COOKIE_SECURE'] = bool(_db_url)  # en local (http) debe ser False
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-# Fix postgres:// -> postgresql:// and add reconnect/SSL options
-_db_url = os.environ.get('DATABASE_URL', 'sqlite:///guardtire.db')
-if _db_url.startswith('postgres://'):
-    _db_url = 'postgresql://' + _db_url[len('postgres://'):]
-if _db_url.startswith('postgresql://'):
-    _db_url = 'postgresql+psycopg2://' + _db_url[len('postgresql://'):]
+
+_db_url = _db_url or 'sqlite:///guardtire.db'
+for _prefix in ('postgres://', 'postgresql://'):
+    if _db_url.startswith(_prefix):
+        _db_url = 'postgresql+psycopg2://' + _db_url[len(_prefix):]
+        break
 app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-    'pool_pre_ping': True,
-    'pool_recycle': 280,
-    'connect_args': {'sslmode': 'require'} if 'postgresql' in _db_url else {},
-}
-app.config['PDF_FOLDER'] = os.environ.get('PDF_FOLDER', 'pdfs')
+if 'postgresql' in _db_url:
+    # Supabase ya hace el pooling (puerto 6543); la app no debe guardar conexiones.
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+        'poolclass': NullPool,
+        'connect_args': {'sslmode': 'require', 'connect_timeout': 10},
+    }
 
 db = SQLAlchemy(app)
 
@@ -89,7 +98,7 @@ class Garantia(db.Model):
     balanceo = db.Column(db.String(5))
     observaciones = db.Column(db.Text)
     tipo_llanta = db.Column(db.String(20))  # nueva/usada
-    pdf_path = db.Column(db.String(256))
+    pdf_path = db.Column(db.String(256))  # en desuso: el PDF se genera al vuelo
     created_at = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     created_by = db.Column(db.String(80))
 
@@ -222,29 +231,23 @@ def create_garantia():
     )
     db.session.add(g)
     db.session.flush()
-
-    pdf_path = generate_pdf(g)
-    g.pdf_path = pdf_path
+    generate_pdf(g)  # valida que el PDF se puede generar antes de guardar
     db.session.commit()
 
-    return jsonify({'success': True, 'numero': numero, 'pdf_path': pdf_path})
+    return jsonify({'success': True, 'numero': numero})
 
 @app.route('/api/garantia/<int:numero>/pdf')
 @login_required
 def download_pdf(numero):
     g = Garantia.query.filter_by(numero=numero).first_or_404()
-    # Regenerar PDF si Railway lo borró en redeploy
-    if not g.pdf_path or not os.path.exists(g.pdf_path):
-        try:
-            pdf_path = generate_pdf(g)
-            g.pdf_path = pdf_path
-            db.session.commit()
-        except Exception as e:
-            print("ERROR GENERANDO PDF:", traceback.format_exc())
-            return jsonify({'error': f'Error generando PDF: {str(e)}'}), 500
-    return send_file(g.pdf_path, as_attachment=True,
+    try:
+        pdf_bytes = generate_pdf(g)
+    except Exception as e:
+        print("ERROR GENERANDO PDF:", traceback.format_exc())
+        return jsonify({'error': f'Error generando PDF: {str(e)}'}), 500
+    return send_file(io.BytesIO(pdf_bytes), as_attachment=True,
                      download_name=f'garantia_{numero}.pdf',
-                     mimetype='application/pdf')
+                     mimetype='application/pdf', max_age=0)
 
 def render_template_str(text, g, email=None):
     repl = {
@@ -304,15 +307,11 @@ def send_email_garantia(numero):
     email_to = data.get('email')
     g = Garantia.query.filter_by(numero=numero).first_or_404()
 
-    # Regenerar PDF si Railway lo borró en redeploy
-    if not g.pdf_path or not os.path.exists(g.pdf_path):
-        try:
-            pdf_path = generate_pdf(g)
-            g.pdf_path = pdf_path
-            db.session.commit()
-        except Exception as e:
-            print("ERROR GENERANDO PDF:", traceback.format_exc())
-            return jsonify({'error': f'Error generando PDF: {str(e)}'}), 500
+    try:
+        pdf_bytes = generate_pdf(g)
+    except Exception as e:
+        print("ERROR GENERANDO PDF:", traceback.format_exc())
+        return jsonify({'error': f'Error generando PDF: {str(e)}'}), 500
 
     tpl = get_template()
     subject = data.get('subject') or render_template_str(tpl.subject, g, email_to)
@@ -322,10 +321,10 @@ def send_email_garantia(numero):
     body = render_template_str(body, g, email_to)
 
     try:
-        send_email(email_to, g, subject, body)
+        send_email(email_to, g, pdf_bytes, subject, body)
         return jsonify({'success': True})
     except Exception as e:
-        print("ERROR SMTP:", traceback.format_exc())
+        print("ERROR CORREO:", traceback.format_exc())
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/garantias')
@@ -364,11 +363,6 @@ def update_garantia(numero):
                   'alineacion', 'balanceo', 'observaciones', 'tipo_llanta'):
         if field in data:
             setattr(g, field, data[field])
-    try:
-        pdf_path = generate_pdf(g)
-        g.pdf_path = pdf_path
-    except Exception as e:
-        print("ERROR REGENERANDO PDF:", traceback.format_exc())
     db.session.commit()
     return jsonify({'success': True, 'numero': g.numero})
 
@@ -376,11 +370,6 @@ def update_garantia(numero):
 @admin_required
 def delete_garantia(numero):
     g = Garantia.query.filter_by(numero=numero).first_or_404()
-    if g.pdf_path and os.path.exists(g.pdf_path):
-        try:
-            os.remove(g.pdf_path)
-        except Exception:
-            pass
     db.session.delete(g)
     db.session.commit()
     return jsonify({'success': True})
@@ -434,7 +423,7 @@ def restore():
         Garantia.query.delete()
         User.query.delete()
         EmailTemplate.query.delete()
-        db.session.commit()
+        # Sin commit intermedio: si el archivo falla, no se pierde nada.
 
         for u in data.get('users', []):
             user = User(username=u['username'], role=u.get('role', 'operario'))
@@ -561,11 +550,9 @@ def change_password(uid):
 
 # ─── PDF GENERATION ────────────────────────────────────────────────────────────
 def generate_pdf(g):
-    os.makedirs(app.config['PDF_FOLDER'], exist_ok=True)
-    filename = f"garantia_{g.numero}.pdf"
-    filepath = os.path.join(app.config['PDF_FOLDER'], filename)
-
-    doc = SimpleDocTemplate(filepath, pagesize=A4,
+    """Genera el PDF en memoria y devuelve sus bytes (Vercel no conserva archivos)."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4,
                             topMargin=1.5*cm, bottomMargin=1.5*cm,
                             leftMargin=1.5*cm, rightMargin=1.5*cm)
 
@@ -778,15 +765,12 @@ def generate_pdf(g):
                                                  borderPadding=8, backColor=GRAY_LIGHT)))
 
     doc.build(story)
-    return filepath
+    return buf.getvalue()
 
 # ─── EMAIL ─────────────────────────────────────────────────────────────────────
-def send_email(to_email, g, subject=None, body=None):
+def send_email(to_email, g, pdf_bytes, subject=None, body=None):
     import resend
     resend.api_key = os.environ.get('RESEND_API_KEY', '')
-
-    with open(g.pdf_path, 'rb') as f:
-        pdf_bytes = f.read()
 
     if subject is None or body is None:
         tpl = get_template()
@@ -812,19 +796,37 @@ def send_email(to_email, g, subject=None, body=None):
     print(f"Resend response: {response}")
 # ─── INIT ──────────────────────────────────────────────────────────────────────
 def init_db():
+    """Crea tablas y datos iniciales. Se puede ejecutar varias veces sin efecto."""
     with app.app_context():
-        db.create_all()
-        if not User.query.filter_by(username='admin').first():
-            admin = User(username='admin', role='admin')
-            admin.set_password('guardtire2025')
-            db.session.add(admin)
-            db.session.commit()
-            print("Admin creado: admin / guardtire2025")
-        if not EmailTemplate.query.first():
-            tpl = EmailTemplate(subject=DEFAULT_EMAIL_SUBJECT, body=DEFAULT_EMAIL_BODY)
-            db.session.add(tpl)
-            db.session.commit()
-            print("Plantilla de correo por defecto creada.")
+        is_pg = db.engine.dialect.name == 'postgresql'
+        with db.engine.begin() as conn:
+            if is_pg:
+                # Un solo arranque a la vez, aunque Vercel levante varias instancias
+                conn.execute(text('SELECT pg_advisory_xact_lock(501501)'))
+            db.metadata.create_all(conn)
+            if is_pg:
+                # Supabase publica el esquema "public" en su API. RLS sin políticas
+                # bloquea ese acceso; la app no se afecta porque es dueña de las tablas.
+                rows = conn.execute(text(
+                    "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace "
+                    "AND relkind = 'r' AND NOT relrowsecurity AND relname = ANY(:t)"),
+                    {'t': [t.name for t in db.metadata.sorted_tables]}).scalars().all()
+                for name in rows:
+                    conn.execute(text(f'ALTER TABLE public."{name}" ENABLE ROW LEVEL SECURITY'))
+
+            # Primer admin: solo con la base vacía y con la clave de ADMIN_PASSWORD
+            if conn.execute(db.select(User.id).limit(1)).first() is None:
+                pwd = os.environ.get('ADMIN_PASSWORD', '')
+                if len(pwd) >= 10:
+                    conn.execute(db.insert(User).values(
+                        username='admin', role='admin',
+                        password_hash=generate_password_hash(pwd)))
+                    print('Usuario admin creado con ADMIN_PASSWORD.')
+                else:
+                    print('Base sin usuarios: define ADMIN_PASSWORD (mínimo 10 caracteres).')
+            if conn.execute(db.select(EmailTemplate.id).limit(1)).first() is None:
+                conn.execute(db.insert(EmailTemplate).values(
+                    subject=DEFAULT_EMAIL_SUBJECT, body=DEFAULT_EMAIL_BODY))
 
 # Auto-init DB (runs on gunicorn startup too, safe - only creates if not exists)
 init_db()
