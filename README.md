@@ -9,72 +9,29 @@ usuarios de Guardtire AntiPinchazos.
 
 ---
 
-## ⚡ Qué tener a la mano antes de empezar
+## 🚀 Dónde vive la app
 
-Antes de tocar nada, ten estos datos guardados en un lugar seguro (Google Keep,
-una nota en el teléfono, un papel):
+| Pieza | Servicio |
+|-------|----------|
+| Aplicación (Flask) | **Vercel** — se despliega sola con cada push a `master` |
+| Base de datos (Postgres) | **Supabase** |
+| Correos | **Resend** (dominio `guardtire.com` verificado) |
+| Dominio | `dashboard.guardtire.com` (CNAME hacia Vercel) |
 
-1. **Cuenta de GitHub** con acceso al repositorio del código.
-   - Si no la tienes, pide al desarrollador original que te dé acceso.
-2. **API Key de Resend** (el servicio que envía los correos).
-   - Empieza con `re_...`
-   - Se obtiene en https://resend.com → **API Keys**.
-   - Si la perdiste, puedes crear una nueva, **pero verifica que el dominio
-     `guardtire.com` siga validado** en Resend (sección **Domains**).
-3. **(Recomendado) El último Excel de garantías** descargado desde la app.
-   Es tu respaldo de los datos.
+Los PDF no se guardan: se generan al momento con los datos de la base.
 
----
+### Montarla desde cero
 
-## 🚀 Cómo subir la app a Railway (paso a paso)
-
-### Paso 1 — Entrar a Railway
-
-1. Ve a https://railway.app
-2. Haz clic en **Login** → **Login with GitHub** y acepta los permisos.
-
-### Paso 2 — Crear el proyecto
-
-1. Una vez dentro, clic en **+ New Project**.
-2. Elige **Deploy from GitHub repo**.
-3. Selecciona el repositorio de Guardtire.
-4. Railway empezará a construir la app automáticamente (lee el `Dockerfile`).
-   **Espera 2–3 minutos.** Verás un círculo verde cuando termine.
-
-### Paso 3 — Agregar la base de datos
-
-1. Dentro del proyecto, clic en **+ New** (arriba a la derecha).
-2. Elige **Database** → **Add PostgreSQL**.
-3. Railway crea la base y conecta la variable `DATABASE_URL` automáticamente.
-   **No tienes que hacer nada más aquí.**
-
-### Paso 4 — Configurar las variables de entorno
-
-1. Haz clic en el servicio de la **app** (no el de Postgres).
-2. Ve a la pestaña **Variables** → **+ New Variable**.
-3. Agrega estas tres, una por una:
-
-   | Nombre | Qué poner |
-   |--------|-----------|
-   | `SECRET_KEY` | Una cadena larga y aleatoria. Ejemplo: `xK9mP2nQ8wL5rT3vY7zB4aC6eF1dH0g` |
-   | `RESEND_API_KEY` | Tu API key de Resend (empieza con `re_`) |
-   | `PDF_FOLDER` | `/app/pdfs` |
-
-4. Al guardar la última, Railway re-despliega solo. Espera 1–2 minutos más.
-
-### Paso 5 — Generar la URL pública
-
-1. En el servicio de la app, pestaña **Settings**.
-2. Busca la sección **Networking** o **Domains** → **Generate Domain**.
-3. Railway te da una dirección tipo `guardtire-production-xxxx.up.railway.app`.
-4. Ábrela en el navegador.
-
-### Paso 6 — Primer ingreso
-
-- **Usuario:** `admin`
-- **Contraseña:** `guardtire2025`
-
-🔒 **Cambia esa contraseña inmediatamente** desde ⚙️ Usuarios.
+1. **Supabase** → New project, región *East US (North Virginia)*.
+   En **Connect → Transaction pooler** copia la cadena (puerto **6543**) y
+   reemplaza `[YOUR-PASSWORD]` por la contraseña de la base.
+2. **Vercel** → Add New → Project → importa este repositorio y, **antes** de
+   desplegar, agrega las variables de la tabla del final de esta guía.
+3. Despliega, entra con `admin` y la clave que pusiste en `ADMIN_PASSWORD`.
+4. Si tienes un respaldo `.json`: ⚙️ Usuarios → **📤 Restaurar copia**.
+   Desde ese momento valen los usuarios y claves del respaldo.
+5. Vercel → Settings → Domains → agrega `dashboard.guardtire.com` y crea en el
+   DNS el CNAME que Vercel indique.
 
 ---
 
@@ -110,61 +67,18 @@ Si quieres un respaldo legible en hoja de cálculo:
 
 ---
 
-## 🆘 Si Railway se cae o quieres mover la app
-
-La app está dentro de un **Dockerfile**, así que puede correr en casi cualquier
-proveedor moderno: **Render**, **Fly.io**, **DigitalOcean App Platform**,
-o un servidor con Docker.
-
-### Migración rápida a otro proveedor (ej: Render)
-
-1. Crea cuenta en el nuevo proveedor → conéctala con GitHub.
-2. Crea un nuevo servicio → "Deploy from GitHub repo" → mismo repositorio.
-3. Agrega PostgreSQL como add-on / base de datos.
-4. Configura las **mismas 3 variables** del Paso 4 (`SECRET_KEY`,
-   `RESEND_API_KEY`, `PDF_FOLDER`).
-5. Genera la URL pública.
-6. Entra con `admin` / `guardtire2025`.
-
-### Si pierdes la base de datos
-
-**Caso A — tienes el backup `.json`:**
-1. Despliega la app nueva siguiendo los pasos del Quickstart.
-2. Entra con `admin` / `guardtire2025`.
-3. Ve a ⚙️ Usuarios → **📤 Restaurar copia** y carga el archivo.
-4. Inicia sesión con las credenciales originales. Listo: usuarios,
-   garantías y numeración intactos.
-
-**Caso B — solo tienes el Excel:**
-1. La app arranca con un admin nuevo (`admin` / `guardtire2025`).
-2. Re-crea los operarios desde ⚙️ Usuarios.
-3. Las garantías históricas **viven en tu Excel** para consulta.
-4. Las nuevas garantías se numeran desde **501** otra vez.
-
----
-
 ## 🛠️ Problemas comunes
 
-**La app dice "Application failed to respond" o muestra error 500**
-→ Ve a Railway → tu servicio → **Deployments** → clic en el último deploy
-   → **View Logs**. Casi siempre es una variable de entorno faltante
-   o mal escrita.
+**Error 500 o la app no abre**
+→ Vercel → proyecto → **Logs**. Si falta una variable, el mensaje dice cuál.
+Si la base no responde, revisa en Supabase que el proyecto no esté **pausado**.
 
 **Los correos no se envían**
-→ Verifica:
-1. Que `RESEND_API_KEY` esté bien escrita.
-2. Que en Resend → **Domains**, `guardtire.com` esté en verde (verificado).
-3. Que el correo destino sea válido.
+→ Verifica `RESEND_API_KEY` y que `guardtire.com` siga verificado en Resend.
 
-**No me deja entrar como admin después de subir todo**
-→ Si es la primera vez, usa `admin` / `guardtire2025`.
-   Si cambiaste la contraseña y la olvidaste, necesitas ayuda técnica para
-   resetearla directamente en la base de datos.
-
-**Hice cambios al código en GitHub pero la app sigue igual**
-→ Railway re-despliega solo al detectar un push. Espera 2 minutos y
-   revisa **Deployments** → debe haber uno nuevo con estado verde.
-   Refresca la página con **Ctrl + F5** para evitar caché del navegador.
+**Cambié una variable y sigue igual**
+→ En Vercel las variables solo se aplican al volver a desplegar:
+Deployments → ⋯ → **Redeploy**.
 
 ---
 
@@ -172,13 +86,12 @@ o un servidor con Docker.
 
 Variables de entorno reconocidas por la app:
 
-| Variable | Para qué sirve | Valor por defecto |
-|----------|---------------|--------------------|
-| `SECRET_KEY` | Clave de sesión Flask | `guardtire-secret-2025` (cámbiala en producción) |
-| `DATABASE_URL` | URL de Postgres | `sqlite:///guardtire.db` (solo desarrollo local) |
-| `RESEND_API_KEY` | Token de envío de correos | sin valor → no envía |
-| `PDF_FOLDER` | Carpeta de PDFs generados | `pdfs` |
-| `PORT` | Puerto HTTP | `5000` |
+| Variable | Para qué sirve |
+|----------|----------------|
+| `DATABASE_URL` | Cadena *Transaction pooler* de Supabase (puerto 6543). Sin ella usa SQLite, solo para desarrollo local |
+| `SECRET_KEY` | Firma las sesiones. Cadena larga y aleatoria; obligatoria si hay `DATABASE_URL` |
+| `RESEND_API_KEY` | Envío de correos |
+| `ADMIN_PASSWORD` | Clave del primer `admin` (mínimo 10 caracteres). Solo se usa con la base vacía; después se puede borrar |
 
 Estructura del proyecto:
 
@@ -186,7 +99,8 @@ Estructura del proyecto:
 garantias/
 ├── app.py              # Backend Flask completo
 ├── requirements.txt    # Dependencias Python
-├── Dockerfile          # Cómo se empaqueta la app
+├── vercel.json         # Configuración de Vercel
+├── Dockerfile          # Alternativa: correrla en un servidor con Docker
 ├── README.md           # Este archivo
 ├── templates/
 │   ├── login.html      # Pantalla de login
@@ -195,11 +109,11 @@ garantias/
     └── logo.png        # Logo en el PDF
 ```
 
-Ejecutar localmente (necesitas Python 3.11):
+Ejecutar localmente (necesitas Python 3.12):
 
 ```bash
 pip install -r requirements.txt
-python app.py
+ADMIN_PASSWORD=una-clave-local python app.py
 # Abrir http://localhost:5000
 ```
 
